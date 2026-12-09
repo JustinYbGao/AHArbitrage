@@ -1,6 +1,6 @@
 local _, addon = ...
 
-local WIDTH, HEIGHT = 946, 476
+local WIDTH, HEIGHT = 946, 518
 local PAGE_SIZE = 12
 local fontPath = "Interface\\AddOns\\AHArbitrage\\Fonts\\AHArbitrageCN.ttf"
 
@@ -59,12 +59,15 @@ local function editBox(x, y, width)
     return box
 end
 
-local function money(copper)
+local function money(copper, tooltip)
     copper = math.floor(copper + 0.5)
-    return ("%d金%02d银%02d铜"):format(math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100)
+    local sign = copper < 0 and "-" or ""
+    copper = math.abs(copper)
+    local format = tooltip and "%dg %02ds %02dc" or "%d金%02d银%02d铜"
+    return sign .. format:format(math.floor(copper / 10000), math.floor(copper / 100) % 100, copper % 100)
 end
 
-local title = label(panel, 20, 15, "拍卖行 · 商人套利", nil, 20)
+local title = label(panel, 20, 15, "拍卖行 · 套利扫描", nil, 20)
 title:SetTextColor(1, 0.83, 0.43)
 CreateFrame("Button", nil, panel, "UIPanelCloseButton"):SetPoint("TOPRIGHT", -4, -4)
 
@@ -75,7 +78,6 @@ minProfitBox:SetNumeric(true)
 minProfitBox:SetMaxLetters(10)
 minProfitBox:SetNumber(0)
 label(panel, 370, 49, "回车筛选")
-label(panel, 480, 49, "点击数量或总利润排序")
 local status = label(panel, 20, 81, "", WIDTH - 40)
 local summary = label(panel, 20, 104, "", WIDTH - 40)
 
@@ -93,8 +95,26 @@ local columns = {
 local page, minProfit = 1, 0
 local sortKey, ascending = "profit", false
 local view, rows = {}, {}
+local showDisenchant, allEstimates = false, false
 local source
 local refresh, rebuild
+
+local estimatesButton
+local estimatesCaption
+estimatesButton, estimatesCaption = button(490, 45, 135, "显示全部估算", function()
+    allEstimates = not allEstimates
+    estimatesCaption:SetText(allEstimates and "只看盈利" or "显示全部估算")
+    page = 1
+    rebuild()
+end)
+local vendorTab = button(645, 45, 116, "商人套利", function()
+    showDisenchant = false
+    addon.OnUpdate()
+end)
+local disenchantTab = button(769, 45, 116, "分解套利", function()
+    showDisenchant = true
+    addon.OnUpdate()
+end)
 
 for _, column in ipairs(columns) do
     if column.field then
@@ -111,6 +131,7 @@ for _, column in ipairs(columns) do
     else
         local header = label(panel, column.x, 133, column.name)
         header:SetTextColor(0.71, 0.78, 0.87)
+        column.header = header
     end
 end
 
@@ -128,6 +149,9 @@ local search = editBox(349, 419, 280)
 search:SetScript("OnEnterPressed", search.ClearFocus)
 local seller = label(panel, 641, 424, "", 285, 12)
 label(panel, 20, 452, "点击物品名后复制，到原生拍卖行搜索。成交前核对数量、价格和卖家。")
+local disenchantNote = label(panel, 20, 473, "", WIDTH - 40)
+disenchantNote:SetTextColor(1, 0.83, 0.43)
+local simulation = label(panel, 20, 494, "", WIDTH - 40)
 
 for index = 1, PAGE_SIZE do
     local line = CreateFrame("Button", nil, panel)
@@ -149,6 +173,15 @@ for index = 1, PAGE_SIZE do
         if row and row.link then
             GameTooltip:SetOwner(self, "ANCHOR_TOPLEFT")
             GameTooltip:SetHyperlink(row.link)
+            if row.materials then
+                for _, material in ipairs(row.materials) do
+                    local count = material.low == material.high and tostring(material.low)
+                        or ("%d-%d"):format(material.low, material.high)
+                    GameTooltip:AddDoubleLine(
+                        ("%s   %d%%   x%s"):format(material.name, material.chance, count),
+                        ("E[qty] %.2f   %s"):format(material.expectedQuantity, money(material.expectedValue, true)))
+                end
+            end
             GameTooltip:Show()
         end
     end)
@@ -159,6 +192,10 @@ for index = 1, PAGE_SIZE do
         search:SetFocus()
         search:HighlightText()
         seller:SetText("卖家 " .. ((row.seller and row.seller ~= "") and row.seller or "未返回"))
+        if showDisenchant then
+            simulation:SetText(("单件分解期望    税前 %s    税后 %s"):format(
+                money(row.expectedGross), money(row.expectedNet)))
+        end
     end)
     rows[index] = line
 end
@@ -169,17 +206,23 @@ refresh = function()
     pageLabel:SetText(("%d / %d 页"):format(page, pageCount))
     previous:SetEnabled(page > 1)
     nextPage:SetEnabled(page < pageCount)
+    simulation:SetText("点击装备查看单件分解期望。")
     for index, line in ipairs(rows) do
         local row = view[(page - 1) * PAGE_SIZE + index]
         line.row = row
         line:SetShown(row ~= nil)
         if row then
+            local unitValue, totalValue = row.vendorPrice, row.vendorTotal
+            if showDisenchant then
+                totalValue = row.materialNet
+                unitValue = row.expectedNet
+            end
             line.cells[1]:SetText(row.name)
             line.cells[2]:SetText(row.quantity)
             line.cells[3]:SetText(money(row.buyout / row.quantity))
-            line.cells[4]:SetText(money(row.vendorPrice))
+            line.cells[4]:SetText(money(unitValue))
             line.cells[5]:SetText(money(row.buyout))
-            line.cells[6]:SetText(money(row.vendorTotal))
+            line.cells[6]:SetText(money(totalValue))
             line.cells[7]:SetText(money(row.profit))
             line.cells[8]:SetText(("%.1f%%"):format(100 * row.profit / row.buyout))
         end
@@ -189,8 +232,10 @@ end
 rebuild = function()
     view = {}
     local quantity, cost, profit = 0, 0, 0
-    for _, row in ipairs(addon.results) do
-        if row.profit >= minProfit then
+    local cutoff = math.max(1, minProfit)
+    if showDisenchant and allEstimates and minProfit == 0 then cutoff = -math.huge end
+    for _, row in ipairs(source) do
+        if row.profit >= cutoff then
             view[#view + 1] = row
             quantity = quantity + row.quantity
             cost = cost + row.buyout
@@ -224,8 +269,20 @@ addon.OnUpdate = function()
     if not panel:IsShown() then return end
     status:SetText(addon.status)
     scanButton:SetEnabled(addon.auctionOpen and not addon.scanning)
-    if source ~= addon.results then
-        source = addon.results
+    vendorTab:SetEnabled(showDisenchant)
+    disenchantTab:SetEnabled(not showDisenchant)
+    estimatesButton:SetShown(showDisenchant)
+    disenchantNote:SetShown(showDisenchant)
+    simulation:SetShown(showDisenchant)
+    local results = showDisenchant and addon.disenchantResults or addon.results
+    if source ~= results then
+        source = results
+        columns[4].header:SetText(showDisenchant and "单件材料净值" or columns[4].name)
+        columns[6].header:SetText(showDisenchant and "整组材料净值" or columns[6].name)
+        if showDisenchant then
+            disenchantNote:SetText(("经典掉率估算 · 扣 5%% 阵营成交费 · %d 条因缺材料报价略过"):format(
+                addon.disenchantMissingPrices or 0))
+        end
         page = 1
         search:SetText("")
         seller:SetText("")

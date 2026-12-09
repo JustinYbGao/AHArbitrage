@@ -6,6 +6,7 @@ local cooldown = 15 * 60
 local addonEvent = CreateFrame("Frame")
 
 addon.results = {}
+addon.disenchantResults = {}
 addon.status = "打开拍卖行后点击扫描。"
 
 local function setStatus(text)
@@ -29,23 +30,30 @@ end
 local function finish(scan)
     addon.scanning = nil
     addon.results = scan.results
+    addon.disenchantResults, addon.disenchantMissingPrices =
+        addon.PriceDisenchants(scan.disenchantCandidates, scan.materialQuotes)
     addon.snapshotAt = scan.snapshotAt
     addon.skipped = scan.skipped
     setStatus(("已读取 %d 条快照记录，%d 条缺少挂单或售价数据。"):format(scan.total, scan.skipped))
 end
 
 local function addPricedRow(scan, row)
-    local name, link, _, _, _, _, _, _, _, _, vendorPrice = Items.GetItemInfo(row.link or row.itemID)
+    local name, link, quality, level, _, _, _, _, _, _, vendorPrice, classID =
+        Items.GetItemInfo(row.link or row.itemID)
     if type(vendorPrice) ~= "number" then return false end
 
+    row.name = row.name or name
+    row.link = row.link or link
     local vendorTotal = vendorPrice * row.quantity
     if vendorTotal > row.buyout then
-        row.name = row.name or name
-        row.link = row.link or link
         row.vendorPrice = vendorPrice
         row.vendorTotal = vendorTotal
         row.profit = vendorTotal - row.buyout
         scan.results[#scan.results + 1] = row
+    end
+    row.disenchantBracket = addon.GetDisenchantBracket(row.itemID, classID, quality, level, vendorPrice)
+    if row.disenchantBracket then
+        scan.disenchantCandidates[#scan.disenchantCandidates + 1] = row
     end
     return true
 end
@@ -63,6 +71,14 @@ local function readRow(scan, index)
     if (fullSeller and fullSeller ~= "" and fullSeller == scan.playerFullName)
         or ((not fullSeller or fullSeller == "") and seller and seller == scan.playerName) then
         return
+    end
+
+    if addon.disenchantData.names[itemID] then
+        local price = math.floor(buyout / quantity)
+        local oldQuote = scan.materialQuotes[itemID]
+        if price > 0 and (not oldQuote or price < oldQuote.price) then
+            scan.materialQuotes[itemID] = { price = price, name = name }
+        end
     end
 
     local row = {
@@ -108,7 +124,7 @@ local function readBatch(scan, offset)
             finish(scan)
             return
         end
-        setStatus("正在读取 NPC 售价…")
+        setStatus("正在读取物品资料与 NPC 售价…")
         C_Timer.After(10, function()
             if addon.scanning == scan then
                 scan.skipped = scan.skipped + scan.pendingCount
@@ -150,6 +166,8 @@ function addon.StartScan()
         playerName = player,
         playerFullName = player and realm and player .. "-" .. realm,
         results = {},
+        disenchantCandidates = {},
+        materialQuotes = {},
         pending = {},
         requested = {},
         pendingCount = 0,

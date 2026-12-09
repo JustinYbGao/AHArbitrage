@@ -64,6 +64,8 @@ C_Item = {
 }
 
 local addon = {}
+assert(loadfile("DisenchantData.lua"))("AHArbitrage", addon)
+assert(loadfile("Disenchant.lua"))("AHArbitrage", addon)
 assert(loadfile("Scanner.lua"))("AHArbitrage", addon)
 
 addon.StartScan()
@@ -145,3 +147,47 @@ addon.StartScan()
 event("REPLICATE_ITEM_LIST_UPDATE")
 assert(not addon.scanning and #addon.results == 0 and addon.skipped == 0)
 print("PASS 2 - cooldown, timeout, cancellation, late events, empty snapshot")
+
+advance(900)
+rows = {
+    { id = 101, name = "Cloth", count = 2, buyout = 200 },
+    { id = 101, name = "Cloth", count = 1, buyout = 300 },
+    { id = 102, name = "Weapon", count = 1, buyout = 10 },
+    { id = 11287, name = "Crafted wand", count = 1, buyout = 40 },
+    { id = 103, name = "Unconfirmed rare", count = 1, buyout = 10 },
+    { id = 10940, name = "Strange Dust", count = 20, buyout = 4000 },
+    { id = 10940, name = "Strange Dust", count = 10, buyout = 1000 },
+    { id = 10940, name = "Strange Dust", count = 10, buyout = 100, seller = "Me", fullSeller = "Me-MyRealm" },
+    { id = 10938, name = "Lesser Magic Essence", count = 20, buyout = 4000 },
+}
+local itemData = {
+    [101] = { 2, 15, 4 }, [102] = { 2, 23, 2 }, [11287] = { 2, 15, 2 }, [103] = { 3, 15, 4 },
+}
+C_Item.GetItemInfo = function(id)
+    local data = itemData[id] or {}
+    if id == 101 and not itemPrices[id] then return end
+    return "Test item", "item:" .. id, data[1], data[2], nil, nil, nil, nil, nil, nil, 50, data[3]
+end
+addon.StartScan()
+event("REPLICATE_ITEM_LIST_UPDATE")
+assert(addon.scanning and requests[101] == 1)
+itemPrices[101] = 50
+event("ITEM_DATA_LOAD_RESULT", 101, true)
+assert(not addon.scanning and scanCalls == 5)
+assert(#addon.disenchantResults == 2 and addon.disenchantMissingPrices == 1)
+local disenchant = addon.disenchantResults[1]
+assert(disenchant.itemID == 101 and disenchant.quantity == 2)
+assert(disenchant.buyout == 200 and disenchant.materialNet == 342 and disenchant.profit == 142)
+assert(disenchant.expectedGross == 180 and disenchant.expectedNet == 171)
+assert(disenchant.materials[1].name == "Strange Dust" and disenchant.materials[1].expectedQuantity == 1.2)
+assert(disenchant.materials[1].expectedValue == 120 and disenchant.materials[2].expectedValue == 60)
+assert(addon.disenchantResults[2].profit == -129)
+assert(addon.GetDisenchantBracket(102, 2, 2, 23, 50)[3][4] == 10939)
+for _, row in ipairs(addon.results) do assert(row.itemID ~= 101) end
+
+advance(900)
+rows = { { id = 101, count = 1, buyout = 10 } }
+addon.StartScan()
+event("REPLICATE_ITEM_LIST_UPDATE")
+assert(not addon.scanning and #addon.disenchantResults == 0 and addon.disenchantMissingPrices == 1)
+print("PASS - snapshot-only quotes, eligibility, weighted material value and disenchant profit")

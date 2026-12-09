@@ -54,6 +54,18 @@ for index = 1, 13 do
         buyout = 100, vendorPrice = 100 + index * 10, vendorTotal = 100 + index * 10, profit = index * 10,
     }
 end
+addon.disenchantResults = {
+    {
+        index = 14, name = "Disenchant item", link = "item:14", quantity = 2, buyout = 100,
+        expectedGross = 132, expectedNet = 125.4, materialNet = 250, profit = 150,
+        materials = { { name = "Dust", chance = 80, low = 1, high = 2, expectedQuantity = 1.2, expectedValue = 132 } },
+    },
+    {
+        index = 15, name = "Costlier item", quantity = 2, buyout = 350,
+        expectedGross = 132, expectedNet = 125.4, materialNet = 250, profit = -100,
+    },
+}
+addon.disenchantMissingPrices = 2
 assert(loadfile("Panel.lua"))("AHArbitrage", addon)
 
 local function buttonNamed(caption)
@@ -94,4 +106,34 @@ assert(clicks == 1)
 addon.auctionOpen = false
 addon.OnUpdate()
 assert(not buttonNamed("扫描拍卖行").enabled)
+buttonNamed("分解套利").scripts.OnClick()
+assert(lines[1].row.name == "Disenchant item" and not lines[2]:IsShown())
+assert(lines[1].cells[4].text == "0金01银25铜")
+assert(lines[1].cells[6].text == "0金02银50铜")
+local breakdown
+GameTooltip = object({})
+function GameTooltip:AddDoubleLine(left, right) breakdown = { left, right } end
+lines[1].scripts.OnEnter(lines[1])
+assert(breakdown[1] == "Dust   80%   x1-2" and breakdown[2] == "E[qty] 1.20   0g 01s 32c")
+lines[1].scripts.OnClick(lines[1])
+local expectedValues
+for _, frame in ipairs(frames) do
+    for _, label in ipairs(frame.labels) do
+        if tostring(label.text):find("单件分解期望", 1, true) == 1 then
+            expectedValues = label.text
+        end
+    end
+end
+assert(expectedValues == "单件分解期望    税前 0金01银32铜    税后 0金01银25铜")
+edits[1]:SetNumber(0)
+edits[1].scripts.OnEnterPressed(edits[1])
+assert(not lines[2]:IsShown())
+buttonNamed("显示全部估算").scripts.OnClick()
+assert(lines[2].row.name == "Costlier item" and lines[2].cells[7].text == "-0金01银00铜")
+edits[1]:SetNumber(120)
+edits[1].scripts.OnEnterPressed(edits[1])
+assert(not lines[2]:IsShown())
+buttonNamed("商人套利").scripts.OnClick()
+assert(lines[1].row.name == "Item 13" and lines[2].row.name == "Item 12")
+assert(clicks == 1)
 print("PASS 3 - slash command, pagination, sorting, filtering, manual search handoff")
