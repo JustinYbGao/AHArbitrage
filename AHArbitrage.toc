@@ -1,0 +1,10 @@
+## Interface: 16001
+## Title: AHArbitrage
+## Title-zhCN: AHArbitrage 商人套利
+## Notes: Vendor arbitrage for WoW: Forever
+## Notes-zhCN: 扫描拍卖行快照，查找可转卖给NPC的获利挂单
+## Version: 0.1.0
+## SavedVariables: AHArbitrageDB
+
+Scanner.lua
+Panel.lua
